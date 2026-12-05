@@ -1507,6 +1507,33 @@ class BiliClient:
                     "expires_at": exp, "size": durl[0].get("size"), "timelength": d.get("timelength")}
         return {"error": "拿不到播放地址：" + "; ".join(tried), "code": -1}
 
+    def dash_video(self, bvid, cid, max_h=720):
+        """只给 bilitube 后端抓帧用：DASH 里的一条纯画面流（m4s，不带声音），挑 avc 里高度 ≤ max_h 最高的那条。
+        老片子的 html5 渐进式 mp4（…-192.mp4）在海外 CDN 上可能是 NoSuchKey（404），DASH 那几条还在，
+        服务器抓帧时退到这儿。一次请求，不换清晰度重试。
+        返回 {url, backup_urls, expires_at, width, height, codecs, qn}。"""
+        d = self._get("/x/player/wbi/playurl", {"bvid": bvid, "cid": cid, "qn": 64,
+                                                 "fnval": 16, "fnver": 0, "fourk": 0}, wbi=True)
+        if "error" in d:
+            return {"error": d.get("error"), "code": d.get("code")}
+        vids = [v for v in ((d.get("dash") or {}).get("video") or [])
+                if (v.get("baseUrl") or v.get("base_url"))]
+        if not vids:
+            return {"error": "这部没有 DASH 画面流", "code": -1}
+        avc = [v for v in vids if str(v.get("codecs") or "").startswith("avc")] or vids
+        fit = [v for v in avc if int(v.get("height") or 0) <= max_h] or avc
+        v = max(fit, key=lambda x: (int(x.get("height") or 0), int(x.get("bandwidth") or 0)))
+        u = v.get("baseUrl") or v.get("base_url")
+        exp = 0
+        try:
+            exp = int(urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("deadline", ["0"])[0])
+        except Exception:
+            exp = 0
+        return {"bvid": bvid, "cid": cid, "qn": v.get("id"), "codecs": v.get("codecs"),
+                "width": v.get("width"), "height": v.get("height"), "url": u,
+                "backup_urls": list(v.get("backupUrl") or v.get("backup_url") or []),
+                "expires_at": exp or int(time.time()) + 3600}
+
     def danmaku_all(self, cid, duration=None):
         """整部片的弹幕（seg.so 每 6 分钟一段，逐段拉）→
         [{t, mode(1 滚动/4 底部/5 顶部/6 逆向/7 高级), color, size, text, weight}]，按 t 排。

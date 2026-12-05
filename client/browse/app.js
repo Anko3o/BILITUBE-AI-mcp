@@ -127,14 +127,16 @@
   //     播放页 client/index.html 不在站点里，点了就是原地刷新。
   var apiErr = null;   // 最近一次接口没拿到的原因（get() 里退回示例数据时记下）
   function playBlocked(k, u) {
-    if (it_demo(k)) return "这是示例数据，点不开：" + (DEMO ? "地址里带着 ?demo=1" : "接口没拿到" + (apiErr ? "（" + errText(apiErr) + "）" : ""));
+    if (it_demo(k)) return "这是示例数据，点不开：" + (DEMO ? "地址里带着 ?demo=1" : apiErr === "not_logged_in" ? LOGIN_HINT : "接口没拿到" + (apiErr ? "（" + errText(apiErr) + "）" : ""));
     try {
       var to = new URL(u, location.href);
       if (to.origin === location.origin && to.pathname === location.pathname) return "播放页的地址指回了逛片页自己：要把整个 client/ 挂出来（逛片页在 <前缀>/browse/），不能只挂 client/browse/";
     } catch (e) {}
     return "";
   }
-  function errText(m) { return m === "not_logged_in" ? "B 站没登录" : (m || ""); }
+  // 没登录不算「接口坏了」：推荐、热门不登录也有，关注、历史、收藏夹、稍后再看这些要先扫码登录
+  var LOGIN_HINT = "B 站还没登录：打开设置，在「B 站」那一行点「扫码登录」，用 B 站 App 扫一下";
+  function errText(m) { return m === "not_logged_in" ? LOGIN_HINT : (m || ""); }
   function it_demo(k) { return /^(bili:)?BV1demo\d+/.test(String(k)); }
   function play(it, t) {
     var k = filmKey(it); if (!k) return toast("这条不是视频");
@@ -173,10 +175,20 @@
   // 接口没拿到时把原因直接写在标签下面（只写在 title 里没人看得见，列表又长得和真的一样，会被当成「页面正常、点不进去」）
   function demoTag(r) {
     if (!r || !r.demo) return "";
-    var why = r.err ? errText(r.err.message) : (DEMO ? "" : errText(apiErr));
+    var m = r.err ? r.err.message : (DEMO ? "" : apiErr);
+    if (m === "not_logged_in") return '<span class="demo" title="' + esc(LOGIN_HINT) + '">示例</span>' +
+      '<span class="demo-why">B 站还没登录，下面是假数据、点不开。<button type="button" class="demo-login">扫码登录</button>（设置里「B 站」那一行也能登）</span>';
+    var why = errText(m);
     return '<span class="demo" title="' + esc(why ? "接口没拿到：" + why : "示例数据") + '">示例</span>' +
       (why ? '<span class="demo-why">接口没拿到，下面是假数据、点不开：' + esc(why) + "</span>" : "");
   }
+  // 「示例」下面那颗「扫码登录」：标签是拼成字符串塞进各页的，统一在这里接
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest ? e.target.closest(".demo-login") : null;
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    openQrLogin();
+  }, true);
   function bindPlay(root, items) {
     root.querySelectorAll("[data-i]").forEach(function (el) {
       if (el.dataset.bound) return;
@@ -591,7 +603,7 @@
       if (!d) {
         var box = $("upsList"); if (UP.list.length) { toast("没拿到"); upsDraw(); return; }
         UP = null;
-        box.innerHTML = '<div class="empty-line" style="padding:6px 0">' + (ME && !ME.logged_in && !ME._err ? "B 站没登录，看不到" : "关注列表没拿到" + (r.err && /404|没有这条路/.test(r.err.message) ? "（后端还是旧版本，重启一下后端）" : "，往下拉一下再试")) + "</div>";
+        box.innerHTML = '<div class="empty-line" style="padding:6px 0">' + (ME && !ME.logged_in && !ME._err ? "B 站还没登录，看不到：打开设置，在「B 站」那一行点「扫码登录」" : "关注列表没拿到" + (r.err && /404|没有这条路/.test(r.err.message) ? "（后端还是旧版本，重启一下后端）" : "，往下拉一下再试")) + "</div>";
         return;
       }
       UP.list = UP.list.concat(d.list || []); UP.page = page; UP.more = !!d.has_more; UP.total = d.total || UP.list.length; UP.at = Date.now();
@@ -921,7 +933,7 @@
         n.fg = "–"; draw();
         return loadMe().then(function () {
           var b2 = $("palFg"); if (!b2) return;
-          b2.innerHTML = '<div class="empty-line">' + (ME && !ME.logged_in && !ME._err ? "B 站没登录，看不到" : "关注没拿到，往下拉一下再试") + "</div>";
+          b2.innerHTML = '<div class="empty-line">' + (ME && !ME.logged_in && !ME._err ? "B 站还没登录，看不到：打开设置，在「B 站」那一行点「扫码登录」" : "关注没拿到，往下拉一下再试") + "</div>";
         });
       }
       n.fg = g ? String(g.count != null ? g.count : list.length) : "0"; draw();

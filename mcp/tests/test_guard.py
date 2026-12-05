@@ -244,7 +244,7 @@ class TestMcpSurface(Base):
         def fake_urlopen(req, timeout=None):
             sent.append(req.full_url)
             return R(b'{"ok": true}')
-        with mock.patch.object(self.m.urllib.request, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(self.m._LOCAL, "open", side_effect=fake_urlopen):
             out = self.m.call("bili_danmaku_say", {"text": "好看"})
         self.assertEqual(sent, [self.m.BILITUBE + "/api/dm/say"])
         self.assertTrue(sent[0].startswith("http://127.0.0.1:"))

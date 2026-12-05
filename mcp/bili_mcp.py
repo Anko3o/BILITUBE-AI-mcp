@@ -591,6 +591,8 @@ def t_my_replies(args):
 
 
 BILITUBE = os.environ.get("BILITUBE_SERVER_URL", "http://127.0.0.1:18008").rstrip("/")
+# 问后端只走本机：系统里设了 http_proxy / https_proxy 也不把这条请求送进代理
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def t_danmaku_say(args):
@@ -604,7 +606,7 @@ def t_danmaku_say(args):
     req = urllib.request.Request(BILITUBE + "/api/dm/say", data=body, method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with _LOCAL.open(req, timeout=8) as r:
             d = json.loads(r.read().decode("utf-8", "replace") or "{}")
     except Exception as e:
         raise ToolError(f"连不上 bilitube 后端（{BILITUBE}，在跑吗？）: {e}")
@@ -686,6 +688,11 @@ def r_cid(q):
 
 def r_playurl(q):
     return CLIENT.playurl(q["bvid"], int(q["cid"]), int(q.get("qn") or 80))
+
+
+# GET /dashvideo?bvid=&cid=   DASH 纯画面流（只给后端抓帧的退路用；老片子的渐进式 mp4 在海外 CDN 上可能 404）
+def r_dashvideo(q):
+    return CLIENT.dash_video(q["bvid"], int(q["cid"]))
 
 
 def r_danmaku_all(q):
@@ -1067,7 +1074,7 @@ def r_progress(q):
             "t": round(ms / 1000) if ms > 0 else 0, "same_cid": (last_cid == cid) if last_cid else None}
 
 
-REST = {"/video": r_video, "/cid": r_cid, "/playurl": r_playurl,
+REST = {"/video": r_video, "/cid": r_cid, "/playurl": r_playurl, "/dashvideo": r_dashvideo,
         "/danmaku_all": r_danmaku_all, "/comments": r_comments,
         "/search": r_search, "/fav_folders": r_fav_folders, "/fav_list": r_fav_list,
         "/history": r_history, "/me": r_me,

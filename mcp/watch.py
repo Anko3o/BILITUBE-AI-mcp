@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 
 API = (os.environ.get("BILITUBE_API") or os.environ.get("BILITUBE_SERVER_URL", "http://127.0.0.1:18008").rstrip("/") + "/api").rstrip("/")
+# 问后端只走本机：系统里设了 http_proxy / https_proxy 也不把这几条请求送进代理
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # 回话里「在播放页打开」的链接用；改成你部署的 bilitube 播放页地址
 PAGE_URL = os.environ.get("BILITUBE_PAGE_URL", "/bilitube/")
 UPLOADS = os.environ.get("BILITUBE_IMAGE_DIR") or os.path.join(
@@ -42,7 +44,7 @@ def api(path, params=None, payload=None, raw=False, timeout=90, method=None, hdr
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode(),
                 headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _LOCAL.open(req, timeout=timeout) as r:
             body = r.read()
             if hdrs is not None:                 # 要响应头的调用方（直播 look 要读 X-Live-Shot）传个 dict 进来
                 hdrs.update((k.lower(), v) for k, v in r.headers.items())

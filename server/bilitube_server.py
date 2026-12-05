@@ -7,7 +7,7 @@ AI 伴侣通过 MCP（mcp/ 里的 watching / stage）随时拉那一秒的画面
 往聊天里推的只有很短的事件文字（用户发的私人弹幕；开映／暂停／看完默认不推），
 画面和字幕不往聊天里塞，AI 要看自己来拉。推送地址见 BILITUBE_PUSH_URL，不配就只记在 outbox.log。
 
-- 监听 127.0.0.1:18008（BILITUBE_PORT）。本服务不做登录鉴权：对外必须放在带门禁的反向代理后面
+- 监听 127.0.0.1:18008（BILITUBE_HOST / BILITUBE_PORT）。本服务不做登录鉴权：对外必须放在带门禁的反向代理后面
   （示例见 examples/Caddyfile，/bilitube/api/* → 本服务，去掉 /bilitube 前缀）。
 - 本地片源目录 BILITUBE_FILM_DIR（默认 <仓库>/data/films），视频文件建议交给反向代理直接发（/bilitube/media/*）。
 - 状态、私人弹幕、设置落盘在 BILITUBE_DATA_DIR（默认 <仓库>/data/server）。
@@ -32,7 +32,9 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
-HOST = "127.0.0.1"
+# 默认只听本机。反向代理跑在 Docker 之类够不着宿主 127.0.0.1 的地方时，才改成宿主在那张网里的地址（只认 IPv4）；
+# 本服务不做登录鉴权，改了以后要自己用防火墙挡住外面，只让反向代理连得进来
+HOST = os.environ.get("BILITUBE_HOST", "").strip() or "127.0.0.1"
 PORT = int(os.environ.get("BILITUBE_PORT", "18008"))
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILM_DIR = os.environ.get("BILITUBE_FILM_DIR") or os.path.join(_REPO_ROOT, "data", "films")
@@ -53,6 +55,8 @@ DM_DIR = os.path.join(DATA_DIR, "dm")                 # 弹幕缓存 <bvid>_<cid
 CM_DIR = os.path.join(DATA_DIR, "cm")                 # 评论缓存 <bvid>.json
 TRASH_DIR = os.path.join(DATA_DIR, "trash")           # 删片时把这部的批注（notes.json）先备份到这里
 BILI_MCP = os.environ.get("BILITUBE_BILI_MCP", "http://127.0.0.1:18013")
+# 问 bili_mcp 只走本机：系统里设了 http_proxy / https_proxy 也不把这几条请求送进代理（urllib 默认不绕开 127.0.0.1）
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # 封面 / 头像代理的图按 bvid / mid 存一份，不会变：让浏览器记一周（空串＝回 no-store）
 IMG_CACHE = os.environ.get("BILITUBE_IMG_CACHE", "private, max-age=604800")
 GZIP_JSON = os.environ.get("BILITUBE_GZIP", "1") != "0"     # JSON 回信自己 gzip（反向代理别对 /api/* 整段压时也省流量）；0＝不压
@@ -271,30 +275,105 @@ def poster_path(film, make=True):
     return None
 
 
+# 抓帧（watching look）时好时坏的两个原因：
+# ① 老片子：B 站发给海外服务器的 html5 渐进式 mp4（…-192.mp4）在海外 CDN 上可能已经没有了（NoSuchKey），
+#    ffmpeg 报「Server returned 404」，换清晰度也只给这一个文件；看的人在国内直连能放，服务器却抓不到。
+# ② 新片子偶尔「Stream ends prematurely」：CDN 半路断了连接，ffmpeg 不重连就整个失败。
+# 所以：ffmpeg 对 http 输入开重连＋读超时；渐进式那条（含 backup）都不行时，退到 DASH 纯画面流（bili_mcp /dashvideo，
+# 一次请求、按 deadline 缓存）；退成功过的片子记下来，下次直接走 DASH。番剧仍只走原来那条。日志里的地址去掉签名参数。
+FRAME_HTTP_OPTS = ["-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "2",
+                   "-rw_timeout", "20000000"]
+FRAME_BUDGET = 40                 # 单帧 / 三帧各自最多花这么久试各条地址（mcp/watch.py 那头 90 秒就放弃）
+_frame_dash = {}                  # {filmId: {url, backup_urls, expires_at}}
+_frame_dash_first = set()         # 渐进式在这台机器上抓不到、DASH 抓到了的片子
+
+
+def frame_log_text(b):
+    """ffmpeg 的报错进日志前去掉地址里的签名参数（upsig / hdnts / mid / buvid 这些）。"""
+    t = b.decode("utf-8", "replace") if isinstance(b, (bytes, bytearray)) else str(b or "")
+    return scrub(re.sub(r"(https?://[^\s?]+)\?\S*", r"\1?…", t))
+
+
+def frame_dash_info(film):
+    fid = film["id"]
+    now = int(time.time())
+    with _lock:
+        c = _frame_dash.get(fid)
+    if c and c.get("expires_at", 0) - PLAYURL_SLACK > now:
+        return c
+    try:
+        d = bili_get(f"/dashvideo?bvid={quote(str(film.get('bvid')))}&cid={int(film.get('cid'))}")
+    except Exception as e:
+        log("抓帧：DASH 地址没拿到", fid, frame_log_text(e))
+        return None
+    if not d.get("url"):
+        return None
+    info = {"url": d["url"], "backup_urls": d.get("backup_urls") or [],
+            "expires_at": int(d.get("expires_at") or now + 3600)}
+    with _lock:
+        _frame_dash[fid] = info
+    return info
+
+
+def frame_sources(film):
+    """抓帧按顺序试的输入：yield (kind, src, 输入前的参数)。本地片子就一条；B 站片子先渐进式（含 backup），再 DASH 纯画面。"""
+    if not is_bili(film):
+        yield "local", film["path"], []
+        return
+    pre = FRAME_HTTP_OPTS + ["-headers", f"Referer: {STREAM_REFERER}\r\nUser-Agent: {STREAM_UA}\r\n"]
+    dash_ok = not is_pgc(film)
+    if not (dash_ok and film["id"] in _frame_dash_first):
+        info = stream_url(film)
+        if info:
+            seen = []
+            for u in [info["url"]] + list(info.get("backup_urls") or [])[:2]:
+                if u and u not in seen:
+                    seen.append(u)
+                    yield "mp4", u, pre
+        else:
+            log("抓帧：拿不到播放地址", film["id"])
+    if dash_ok:
+        d = frame_dash_info(film)
+        if d:
+            us = [u for u in [d["url"]] + list(d.get("backup_urls") or []) if u]
+            us.sort(key=lambda u: ".akamaized.net/" in u.split("?")[0])   # 实测 akamai 那条线对 ffmpeg 拉 m4s 会回 403，放最后
+            for u in us:
+                yield "dash", u, pre
+
+
+def frame_note_ok(film, kind):
+    if kind == "dash":
+        with _lock:
+            if film["id"] not in _frame_dash_first:
+                _frame_dash_first.add(film["id"])
+                log("抓帧：这部改走 DASH 画面流", film["id"])
+
+
 def frame_path(film, t, width=640):
     os.makedirs(FRAME_DIR, exist_ok=True)
     t = max(0, float(t or 0))
     p = os.path.join(FRAME_DIR, f"{cache_stem(film)}-{int(round(t))}-{int(width)}.jpg")
     if os.path.exists(p) and os.path.getsize(p) > 0:
         return p
-    src, pre = film["path"], []
-    if is_bili(film):
-        # 直连的片子：ffmpeg 直接对着 CDN 的 mp4 按 Range 拉那一秒（moov 在前，输入端 -ss 很快）
-        info = stream_url(film)
-        if not info:
-            log("抓帧：拿不到播放地址", film["id"])
-            return None
-        src = info["url"]
-        pre = ["-headers", f"Referer: {STREAM_REFERER}\r\nUser-Agent: {STREAM_UA}\r\n"]
-    try:
-        r = run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y"] + pre +
-                ["-ss", f"{t:.2f}", "-i", src, "-frames:v", "1",
-                 "-vf", f"scale={int(width)}:-2", "-q:v", "3", p], timeout=90)
-        if r.returncode == 0 and os.path.exists(p) and os.path.getsize(p) > 0:
-            return p
-        log("抓帧失败", film["id"], t, r.stderr.decode()[:200])
-    except Exception as e:
-        log("抓帧炸了", film["id"], t, e)
+    t0 = time.time()
+    for kind, src, pre in frame_sources(film):
+        left = FRAME_BUDGET - (time.time() - t0)
+        if left < 3:
+            log("抓帧：时间用完了", film["id"], t)
+            break
+        try:
+            r = run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y"] + pre +
+                    ["-ss", f"{t:.2f}", "-i", src, "-frames:v", "1",
+                     "-vf", f"scale={int(width)}:-2", "-q:v", "3", p], timeout=max(5, int(left)))
+            if r.returncode == 0 and os.path.exists(p) and os.path.getsize(p) > 0:
+                frame_note_ok(film, kind)
+                return p
+            err = frame_log_text(r.stderr[:300]).strip()
+            log("抓帧失败", film["id"], t, kind, err or "（ffmpeg 没报错也没出画面：多半是这一秒过了片尾）")
+            if not err:
+                break
+        except Exception as e:
+            log("抓帧炸了", film["id"], t, kind, frame_log_text(e))
     return None
 
 
@@ -320,18 +399,10 @@ def frame_tri_path(film, t, width=TRI_W):
     if os.path.exists(p) and os.path.getsize(p) > 0:
         return p
     dur = film_duration(film)
-    ts = [x for x in (t - 1, t, t + 1) if x >= 0 and (not dur or x <= dur - 0.15)] or [t]
-    src, pre = film["path"], []
-    if is_bili(film):
-        info = stream_url(film)
-        if not info:
-            log("抓三帧：拿不到播放地址", film["id"])
-            return None
-        src = info["url"]
-        pre = ["-headers", f"Referer: {STREAM_REFERER}\r\nUser-Agent: {STREAM_UA}\r\n"]
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
-    for x in ts:
-        cmd += pre + ["-ss", f"{x:.2f}", "-i", src]
+    # B 站给的时长是整秒、往上取（标 25 秒的片子画面可能 24.2 秒就完了），t+1 落在画面结束之后，
+    # ffmpeg 那一路一帧都不出，整张拼图就空了 —— B 站片子片尾留一整秒余量。
+    tail = 1.0 if is_bili(film) else 0.15
+    ts = [x for x in (t - 1, t, t + 1) if x >= 0 and (not dur or x <= dur - tail)] or [t]
     fs = max(11, width // 24)
     parts = []
     for i, x in enumerate(ts):
@@ -348,14 +419,31 @@ def frame_tri_path(film, t, width=TRI_W):
     n = len(ts)
     fc = ";".join(parts) + ";" + "".join(f"[v{i}]" for i in range(n)) + \
         (f"vstack=inputs={n}" if n > 1 else "null") + "[o]"
-    cmd += ["-filter_complex", fc, "-map", "[o]", "-frames:v", "1", "-q:v", str(TRI_Q), p]
-    try:
-        r = run(cmd, timeout=90)
-        if r.returncode == 0 and os.path.exists(p) and os.path.getsize(p) > 0:
-            return p
-        log("抓三帧失败", film["id"], t, r.stderr.decode()[:300])
-    except Exception as e:
-        log("抓三帧炸了", film["id"], t, e)
+    t0 = time.time()
+    for kind, src, pre in frame_sources(film):
+        left = FRAME_BUDGET - (time.time() - t0)
+        if left < 3:
+            log("抓三帧：时间用完了", film["id"], t)
+            break
+        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+        for x in ts:
+            cmd += pre + ["-ss", f"{x:.2f}", "-i", src]
+        cmd += ["-filter_complex", fc, "-map", "[o]", "-frames:v", "1", "-q:v", str(TRI_Q), p]
+        try:
+            r = run(cmd, timeout=max(5, int(left)))
+            if r.returncode == 0 and os.path.exists(p) and os.path.getsize(p) > 0:
+                frame_note_ok(film, kind)
+                return p
+            err = frame_log_text(r.stderr[:300]).strip()
+            log("抓三帧失败", film["id"], t, kind, err or "（ffmpeg 没报错也没出画面：多半是那几秒过了片尾）")
+            if not err:
+                break                      # 地址是通的，换地址也一样，别再去问 DASH
+        except Exception as e:
+            log("抓三帧炸了", film["id"], t, kind, frame_log_text(e))
+        try:
+            os.remove(p)
+        except Exception:
+            pass
     try:
         os.remove(p)
     except Exception:
@@ -1296,7 +1384,7 @@ def bili_get(path, timeout=30):
     """问本机 bili_mcp 的回环 REST；非 2xx 或 {"error"} 一律抛 RuntimeError。"""
     req = urllib.request.Request(BILI_MCP + path, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _LOCAL.open(req, timeout=timeout) as r:
             d = json.loads(r.read().decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         try:
@@ -1317,7 +1405,7 @@ def bili_post(path, body, timeout=25):
     req = urllib.request.Request(BILI_MCP + path, data=raw, method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _LOCAL.open(req, timeout=timeout) as r:
             d = json.loads(r.read().decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         try:
@@ -1405,7 +1493,7 @@ def bili_get_any(path, timeout=30):
     """同 bili_get，但 4xx 也把对方的 JSON 原样还回来（番剧放不了时要拿 reason），连不上才抛。"""
     req = urllib.request.Request(BILI_MCP + path, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _LOCAL.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         try:
@@ -3260,7 +3348,7 @@ def bili_mcp_tool(name, args, timeout=30):
     msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
     req = urllib.request.Request(BILI_MCP + "/mcp", data=json.dumps(msg).encode(),
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _LOCAL.open(req, timeout=timeout) as r:
         d = json.loads(r.read().decode("utf-8", "replace") or "{}")
     res = d.get("result") or {}
     text = "".join(c.get("text", "") for c in (res.get("content") or []) if isinstance(c, dict))
