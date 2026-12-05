@@ -668,7 +668,7 @@ def call(name, args):
 # GET /comments?bvid=&pages=2       热评前 N 页（每页 20 条），楼中楼各带前 3 条
 
 def r_video(q):
-    return CLIENT.video(q["id"])
+    return CLIENT.video(q["id"], season=q.get("season") == "1")   # season=1：带上合集（bilitube 播放页连播用）
 
 
 def r_cid(q):

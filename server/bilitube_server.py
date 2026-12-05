@@ -1666,11 +1666,13 @@ def bili_info(bvid):
     hit = _info_cache.get(bvid)
     if hit and time.time() - hit[0] < 600:
         return hit[1]
-    v = bili_get("/video?id=" + quote(bvid))
+    v = bili_get("/video?id=" + quote(bvid) + "&season=1")
     out = {"ok": True, "bvid": bvid, "aid": v.get("aid"), "up": v.get("up") or "", "view": v.get("view"), "danmaku": v.get("danmaku"),
            "like": v.get("like"), "fav": v.get("fav"), "reply": v.get("reply"),
            "pubdate": v.get("pubdate_ts"), "desc": v.get("desc") or "",
            "descCut": int(v.get("desc_len") or 0) > len(v.get("desc") or "")}
+    if isinstance(v.get("season"), dict):     # 合集：播放页拿它做选集 / 连播（bili_mcp 是旧版不给就没有，页面照旧）
+        out["season"] = v["season"]
     _info_cache[bvid] = (time.time(), out)
     return out
 
@@ -1824,7 +1826,7 @@ def bili_add(ref):
         raise RuntimeError("B 站没给 bvid/cid")
     pages = v.get("pages") or []
     fid = bili_id(bvid, p)
-    _pages_cache[bvid] = (time.time(), {k: v.get(k) for k in ("bvid", "aid", "title", "duration", "cover", "up", "cid", "pages")})
+    _pages_cache[bvid] = (time.time(), {k: v.get(k) for k in ("bvid", "aid", "title", "duration", "cover", "up", "cid", "pages", "season")})
     title = (v.get("title") or bvid).strip()
     if p and len(pages) > 1:
         part = (v.get("part") or "").strip()
@@ -3661,9 +3663,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not bvid:
                     return self._err(400, "只认 BV 号")
                 v = bili_pages(bvid)
-                return self._send(200, {"bvid": bvid, "p": p, "title": v.get("title") or "",
-                                        "pages": [{"p": int(x.get("p") or 0), "part": x.get("part") or "",
-                                                   "duration": x.get("duration")} for x in (v.get("pages") or [])]})
+                out = {"bvid": bvid, "p": p, "title": v.get("title") or "",
+                       "pages": [{"p": int(x.get("p") or 0), "part": x.get("part") or "",
+                                  "duration": x.get("duration")} for x in (v.get("pages") or [])]}
+                if isinstance(v.get("season"), dict):      # 合集：连播 / 选集用（bili_mcp 从 view 回信里摘的，不多问）
+                    out["season"] = v["season"]
+                return self._send(200, out)
             if path == "/api/bili/info":
                 # bilitube 播放页：UP · 播放量 · 日期 ＋ 简介（id=bili:BV…[_pN] 或 bvid=BV…）
                 raw_id = (q.get("id", [""])[0] or q.get("bvid", [""])[0] or "").strip()

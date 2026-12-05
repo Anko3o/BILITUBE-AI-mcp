@@ -375,6 +375,39 @@ html[data-ui="b"] #resumeAsk[data-on="1"] { animation: b-fade var(--t-fast) var(
 html[data-ui="b"] #resumeAsk button { background: none; padding: 2px 0; font-size: 12.5px; }
 html[data-ui="b"] #resumeAsk .go { color: var(--ink); font-weight: 600; }
 html[data-ui="b"] #resumeAsk .no { color: var(--muted); }
+/* 选集横条（分 P、番剧、合集）：白块里一行小标题（选集 2/12、连播开关、上一集 / 下一集），下面一排能横滑的集；当前那集实底。按钮都 ≥32px 高 */
+.b-ep { display: none; }
+html[data-ui="b"] .b-ep:not([hidden]) { display: block; background: var(--paper); padding: 2px 0 12px; }
+.b-ep-hd { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px 16px; }
+.b-ep-t { font-size: 14px; font-weight: 600; color: var(--ink); }
+.b-ep-n { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.b-ep-sp { flex: 1; }
+.b-ep-auto {
+  min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-full); background: var(--milk); color: var(--muted);
+  font: 500 12px/1 var(--font-ui); cursor: pointer; transition: transform var(--t-base) var(--ease-spring);
+}
+.b-ep-auto[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.b-ep-nav {
+  width: 40px; height: 36px; padding: 0; border: 0; border-radius: var(--r-full); background: var(--milk); color: var(--ink);
+  display: grid; place-items: center; cursor: pointer; transition: transform var(--t-base) var(--ease-spring);
+}
+.b-ep-nav svg { width: 18px; height: 18px; }
+.b-ep-nav:disabled { color: var(--faint); cursor: default; }
+.b-ep-auto:active, .b-ep-nav:not(:disabled):active, .b-ep-it:active { transform: scale(0.94); }
+.b-ep-list { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-padding: 0 16px; }
+.b-ep-list::-webkit-scrollbar { display: none; }
+.b-ep-it {
+  flex: 0 0 auto; width: 128px; min-height: 52px; padding: 8px 10px; border: 0; border-radius: 10px; text-align: left;
+  background: var(--milk); color: var(--ink); cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  font-family: var(--font-ui); transition: transform var(--t-base) var(--ease-spring), background var(--t-fast) var(--ease-out);
+}
+.b-ep-it b { font-size: 12.5px; font-weight: 600; line-height: 1.3; }
+.b-ep-it span { font-size: 11.5px; font-weight: 400; line-height: 1.35; color: var(--ink-soft);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.b-ep-it.on { background: var(--btn); color: var(--btn-ink); }
+.b-ep-it.on span { color: var(--btn-ink); opacity: .8; }
+.b-ep-it.lim { opacity: .5; }
+.b-ep-it:disabled { cursor: default; }
 html[data-ui="b"] #sayBar, html[data-ui="b"] #liveSayBar { margin: 0; padding: 2px 16px 12px; gap: 8px; background: var(--paper); }
 html[data-ui="b"] #sayText, html[data-ui="b"] #liveSayText {
   min-height: 38px; padding: 0 16px; border: 0; border-radius: var(--r-full);
@@ -553,6 +586,9 @@ html[data-embed][data-ui="b"] #bDesc.open #title {
 }
 html[data-embed][data-ui="b"] #bDesc .b-meta { display: block; padding: 0 0 8px; min-height: 0; background: none; }
 html[data-embed][data-ui="b"] #resumeAsk { padding: 8px 12px 0; }
+html[data-embed][data-ui="b"] .b-ep:not([hidden]) { padding: 8px 0 4px; }
+html[data-embed][data-ui="b"] .b-ep-hd { padding: 0 6px 6px 12px; }
+html[data-embed][data-ui="b"] .b-ep-list { padding: 0 12px; }
 html[data-embed][data-ui="b"] #bDesc > .b-hd { cursor: pointer; display: flex; align-items: center; gap: 6px; }
 html[data-embed][data-ui="b"] #bDesc > .b-hd::after { content: "›"; margin-left: auto; color: var(--muted); font-weight: 400; transition: transform .18s; }
 html[data-embed][data-ui="b"] #bDesc.open > .b-hd::after { transform: rotate(90deg); }
@@ -841,79 +877,143 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
     bOpen(f);
   }
 
-  // ── 分 P：多 P 的片子给一个最简的选集下拉 ──
-  // 每一 P 在后端是各自一条（id 带 _pN），换集＝让后端认得那 P（已认得就不出门）再 open。
-  var partsFor = "";
-  function partsSync(f) {
-    var box = $("parts"), sel = $("partSel");
-    if (f && f.pgc) return pgcPartsSync(f);
-    if (!f || f.kind !== "bili" || !f.bvid || f.pages === 1) { box.hidden = true; return; }
-    if (partsFor === f.bvid && sel.options.length > 1) {
-      sel.value = String(f.p || 1); box.hidden = false; return;
+  // ── 选集 / 连播：分 P、番剧的集、合集（ugc_season）三种都收成一张单子 EP ──
+  // 抽屉里的「选集」下拉、标题下那条「选集」横条、上一集 / 下一集、放完自动接下一集，全读这一张。
+  // 换集＝让后端认得那一集（/bili/add，带 direct=1 顺手拿地址）再 open()；open 照常敲 /beat，AI 用 watching where 看到的就是新的这一集。
+  // EP = {key, kind: "p"|"ep"|"ugc", title, list:[{id, ref, label, short, name, dur, limited}], idx}
+  var partsFor = "", EP = null, epBusy = false;
+  function epIndexOf(id) { if (!EP) return -1; for (var i = 0; i < EP.list.length; i++) if (EP.list[i].id === id) return i; return -1; }
+  function epShort(it) { return it ? (it.short || it.label) : ""; }
+  // 连播开关：localStorage bilitube_autonext="0"＝关（默认开）
+  function epAutoOn() { try { return localStorage.getItem("bilitube_autonext") !== "0"; } catch (e) { return true; } }
+  // 剧集记忆（localStorage bilitube_series，只在这台设备的浏览器里）：这一部（分 P 按 BV、番剧按 ss、合集按合集号）上回看到哪一集。最多 60 部
+  function seriesAll() { try { var o = JSON.parse(localStorage.getItem("bilitube_series") || "{}"); return o && typeof o === "object" ? o : {}; } catch (e) { return {}; } }
+  function epRemember() {
+    if (!EP || !cur || epIndexOf(cur.id) < 0) return;
+    var all = seriesAll(), was = all[EP.key];
+    if (was && was.id === cur.id && Date.now() - (was.at || 0) < 60000) return;
+    all[EP.key] = { id: cur.id, at: Date.now() };
+    var ks = Object.keys(all);
+    if (ks.length > 60) ks.sort(function (a, b) { return (all[a].at || 0) - (all[b].at || 0); }).slice(0, ks.length - 60).forEach(function (k) { delete all[k]; });
+    try { localStorage.setItem("bilitube_series", JSON.stringify(all)); } catch (e) {}
+  }
+  (function () {                                     // 一集看过 10 秒才记「看到这一集了」，每 5 秒最多记一次
+    var v = $("v"), at = 0;
+    v.addEventListener("timeupdate", function () {
+      if (Date.now() - at < 5000 || (v.currentTime || 0) < 10) return;
+      at = Date.now(); epRemember();
+    });
+  })();
+  // 单子定下来（或换了一集）：下拉、横条重画；第一次见到这部、又是从开头那集进来的，看看上回是不是看到别的集了
+  function epSet(key, kind, title, list) {
+    var fresh = !EP || EP.key !== key;
+    EP = { key: key, kind: kind, title: title || "", list: list, idx: -1 };
+    for (var i = 0; i < list.length; i++) if (cur && list[i].id === cur.id) EP.idx = i;
+    epFill();
+    if (fresh && cur && kind !== "ep" && EP.idx >= 0 && (kind === "ugc" || (cur.p || 1) <= 1)) {
+      var mem = seriesAll()[key], j = mem && Date.now() - (mem.at || 0) < 30 * 864e5 ? epIndexOf(mem.id) : -1;
+      if (j >= 0 && j !== EP.idx && !$("resumeAsk").dataset.on) resumeEpAsk(j, epShort(EP.list[j]));
     }
-    box.hidden = true;
+  }
+  function epClear() { EP = null; partsFor = ""; epFill(); }
+  function epFill() {
+    var box = $("parts"), sel = $("partSel");
+    if (!EP || EP.list.length < 2) { box.hidden = true; bEpPaint(); return; }
+    sel.innerHTML = "";
+    EP.list.forEach(function (x, i) {
+      var o = document.createElement("option");
+      o.value = String(i);
+      o.textContent = x.label + (x.dur ? "（" + fmt(x.dur) + "）" : "") + (x.limited ? "（地区受限）" : "");
+      sel.appendChild(o);
+    });
+    sel.value = String(EP.idx);
+    box.hidden = false;
+    bEpPaint();
+    tellSize();
+  }
+  function partsSync(f) {
+    if (f && f.pgc) return pgcPartsSync(f);
+    if (!f || f.kind !== "bili" || !f.bvid) { epClear(); return; }
+    // 合集里换到另一条：单子已经在手上，不再问
+    if (EP && EP.kind === "ugc" && epIndexOf(f.id) >= 0) { EP.idx = epIndexOf(f.id); epFill(); return; }
+    if (partsFor === f.bvid && EP && EP.kind === "p") { EP.idx = epIndexOf(f.id); epFill(); return; }
+    if (f.pages === 1) {                       // 单 P：要是在合集里，等 /bili/info 回来（bInfo 顺手带合集）再出单子，不多问一趟
+      epClear();
+      return;
+    }
+    epClear();
     var want = f.bvid;
     get("/bili/pages?bvid=" + encodeURIComponent(want)).then(function (d) {
       if (!cur || cur.bvid !== want) return;
       var ps = (d && d.pages) || [];
-      if (ps.length < 2) return;
-      sel.innerHTML = "";
-      ps.forEach(function (x) {
-        var o = document.createElement("option");
-        o.value = String(x.p);
-        o.textContent = "P" + x.p + (x.part ? " · " + x.part : "") + (x.duration ? "（" + fmt(x.duration) + "）" : "");
-        sel.appendChild(o);
-      });
-      partsFor = want;
-      sel.value = String(cur.p || 1);
-      box.hidden = false;
-      tellSize();
+      if (ps.length >= 2) {
+        partsFor = want;
+        epSet(want, "p", d.title || "", ps.map(function (x) {
+          var p = Number(x.p) || 1;
+          return { id: "bili:" + want + (p > 1 ? "_p" + p : ""), ref: want + (p > 1 ? "?p=" + p : ""),
+                   label: "P" + p + (x.part ? " · " + x.part : ""), short: "P" + p, name: x.part || "", dur: x.duration };
+        }));
+      } else if (d && d.season) epFromSeason(d.season);
     }).catch(function () {});
   }
-  // 番剧 / 影视：选集下拉列整部的正片（第N话 小标题），值是 ep 号；B 站标了地区受限的也列着，点了会照实说放不了
+  // 合集（ugc_season）：/bili/pages 或 /bili/info 回来的 season → EP
+  function epFromSeason(sea) {
+    if (!cur || !sea || !sea.episodes || sea.episodes.length < 2 || cur.pgc) return;
+    var list = sea.episodes.map(function (e, i) {
+      return { id: "bili:" + e.bvid, ref: e.bvid, label: (i + 1) + " · " + (e.title || e.bvid), short: "第 " + (i + 1) + " 个", name: e.title || "", dur: e.duration };
+    });
+    for (var i = 0; i < list.length; i++) if (list[i].id === cur.id || list[i].id === "bili:" + cur.bvid) { if (list[i].id !== cur.id) list[i].id = cur.id; break; }
+    if (epIndexOfIn(list, cur.id) < 0) return;      // 这一条不在单子里（多 P 的合集条目之类）：不挂
+    epSet("ugc" + (sea.id || cur.bvid), "ugc", sea.title || "", list);
+  }
+  function epIndexOfIn(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return i; return -1; }
+  // 番剧 / 影视：选集列整部的正片（第N话 小标题），B 站标了地区受限的也列着，点了会照实说放不了
   function pgcPartsSync(f) {
-    var box = $("parts"), sel = $("partSel"), key = "ss" + f.pgc.season_id;
-    if (partsFor === key && sel.options.length > 1) {
-      sel.value = String(f.pgc.ep_id); box.hidden = false; return;
-    }
-    box.hidden = true;
+    var key = "ss" + f.pgc.season_id;
+    if (partsFor === key && EP && EP.key === key) { EP.idx = epIndexOf(f.id); epFill(); return; }
+    epClear();
     var want = f.id;
     get("/bili/pages?id=" + encodeURIComponent(want)).then(function (d) {
       if (!cur || cur.id !== want) return;
       var ps = (d && d.pages) || [];
       if (ps.length < 2) return;
-      sel.innerHTML = "";
-      ps.forEach(function (x) {
-        var o = document.createElement("option");
-        o.value = String(x.ep);
-        o.textContent = x.part + (x.badge ? " · " + x.badge : "") + (x.limited ? "（地区受限）" : "");
-        sel.appendChild(o);
-      });
       partsFor = key;
-      sel.value = String(f.pgc.ep_id);
-      box.hidden = false;
-      tellSize();
+      epSet(key, "ep", d.title || "", ps.map(function (x) {
+        var idx = String(x.part || "").split(" ")[0];
+        return { id: "bili:ep" + x.ep, ref: "ep" + x.ep, label: (x.part || "第" + x.p + "集") + (x.badge ? " · " + x.badge : ""),
+                 short: idx || "第" + x.p + "集", name: String(x.part || "").split(" ").slice(1).join(" "), limited: !!x.limited };
+      }));
     }).catch(function () {});
   }
+  // 换到第 i 集。how：auto＝放完自动接（一定放）；play＝点了就放；不给＝跟着眼下（在放就放、停着就停着）
+  function epGo(i, how) {
+    if (!EP || epBusy) return;
+    var it = EP.list[i];
+    if (!it || (cur && it.id === cur.id)) return;
+    var v = $("v"), play = how === "auto" || how === "play" || !(v.paused || v.hidden);
+    epBusy = true; bEpPaint();
+    post("/bili/add", { ref: it.ref, direct: 1 }).then(function (r) {
+      epBusy = false;
+      if (r && r.ok && r.film) {
+        if (r.direct && r.direct.ok) directPre[r.film.id] = { d: r.direct, at: Date.now() };
+        toast((how === "auto" ? "连播：" : "换到 ") + epShort(it) + (it.name && how === "auto" ? " " + it.name : ""));
+        open(r.film, { play: play });
+      } else { toast((r && r.error) || "没换过去"); epFill(); }
+    }).catch(function () { epBusy = false; toast("没换过去"); epFill(); });
+  }
+  // 放完了：AI 排的「下一个」优先，没有就照单子接下一集；关了连播、最后一集、下一集地区受限就停
+  function epAuto() {
+    if (!EP || EP.idx < 0 || !epAutoOn()) return;
+    var n = EP.idx + 1;
+    if (n >= EP.list.length) { toast(EP.kind === "ep" ? "这是最后一集了" : EP.kind === "p" ? "这是最后一 P 了" : "合集放完了"); return; }
+    if (EP.list[n].limited) { toast("下一集 B 站标了地区受限，连播先停在这儿"); return; }
+    epGo(n, "auto");
+  }
   $("partSel").addEventListener("change", function () {
-    var sel = this, p = Number(sel.value) || 1;
-    if (cur && cur.pgc) {
-      if (String(p) === String(cur.pgc.ep_id)) return;
-      sel.disabled = true;
-      post("/bili/add", { ref: "ep" + p }).then(function (r) {
-        sel.disabled = false;
-        if (r && r.ok && r.film) { toast("换到 " + (r.film.pgc && r.film.pgc.index || "这一集")); open(r.film); }
-        else { toast((r && r.error) || "没换过去"); sel.value = String(cur.pgc.ep_id); }
-      }).catch(function () { sel.disabled = false; toast("没换过去"); sel.value = String(cur.pgc.ep_id); });
-      return;
-    }
-    if (!cur || !cur.bvid || p === (cur.p || 1)) return;
-    sel.disabled = true;
-    post("/bili/add", { ref: cur.bvid + (p > 1 ? "?p=" + p : "") }).then(function (r) {
-      sel.disabled = false;
-      if (r && r.ok && r.film) { toast("换到 P" + p); open(r.film); }
-      else { toast((r && r.error) || "没换过去"); sel.value = String(cur.p || 1); }
-    }).catch(function () { sel.disabled = false; toast("没换过去"); sel.value = String(cur.p || 1); });
+    var i = Number(this.value);
+    if (!EP || !(i >= 0) || i === EP.idx) return;
+    this.value = String(EP.idx);                // 换成了再跟着动（没换过去就停在原来那集）
+    epGo(i);
   });
 
   // ── 批注和 AI 的弹幕记录 ──
@@ -976,6 +1076,7 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
   }
   $("v").addEventListener("ended", function () {
     if (upNext && cur && upNext.film !== cur.id) playFilm(upNext.film, "接着放" + palName() + "排的：《" + (upNext.title || upNext.film) + "》");
+    else epAuto();                                   // 连播：没排「下一个」就照选集单子接下一集
   });
   function lightBadge(age) {
     var b = $("badge"); b.dataset.on = "1";
@@ -1086,8 +1187,20 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
   })();
 
   // ── 续播小条：打开一部 B 站片子时问 B 站「上次看到哪儿」，有就冒一条「上次看到 12:34，续播？」──
-  var resumeT = 0, resumeFor = null, resumeTimer = 0;
-  function resumeHide() { delete $("resumeAsk").dataset.on; clearTimeout(resumeTimer); resumeFor = null; }
+  var resumeT = 0, resumeFor = null, resumeTimer = 0, resumeMode = "ask", resumeEpI = -1;
+  function resumeHide() {
+    delete $("resumeAsk").dataset.on; clearTimeout(resumeTimer); resumeFor = null; resumeMode = "ask"; resumeEpI = -1;
+    $("resumeAskGo").textContent = "续播"; $("resumeAskNo").textContent = "不用";
+  }
+  // 剧集：从开头那集点进来，可这台设备记着上回看到别的集——问一句要不要去那一集
+  function resumeEpAsk(i, label) {
+    resumeHide();
+    resumeMode = "ep"; resumeEpI = i; resumeFor = cur ? cur.id : null;
+    $("resumeAskT").textContent = "上次看到 " + label + "，接着看？";
+    $("resumeAskGo").textContent = "去那一集";
+    $("resumeAsk").dataset.on = "1";
+    resumeTimer = setTimeout(resumeHide, 12000);
+  }
   function resumeAsk(f) {
     resumeHide();
     if (!f || f.kind !== "bili" || !f.bvid) return;
@@ -1097,7 +1210,8 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
       var t = Math.floor(Number(d.t) || 0), v = $("v"), D = v.duration || f.duration || 0;
       if (t < 10 || (D && t > D - 15)) return;                    // 刚开头 / 快看完了：不问
       if (Math.abs((v.currentTime || 0) - t) < 5) return;           // 已经在那儿了
-      resumeT = t; resumeFor = want;
+      resumeT = t; resumeFor = want; resumeMode = "ask"; resumeEpI = -1;   // 这一集 B 站记着的进度优先于「上回看到第几集」
+      $("resumeAskGo").textContent = "续播"; $("resumeAskNo").textContent = "不用";
       $("resumeAskT").textContent = "上次看到 " + fmt(t) + "，续播？";
       $("resumeAsk").dataset.on = "1";
       clearTimeout(resumeTimer);
@@ -1106,8 +1220,9 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
   }
   $("resumeAskNo").addEventListener("click", resumeHide);
   $("resumeAskGo").addEventListener("click", function () {
-    var v = $("v"), t = resumeT, want = resumeFor;
+    var v = $("v"), t = resumeT, want = resumeFor, mode = resumeMode, ei = resumeEpI;
     resumeHide();
+    if (mode === "ep") { if (cur && cur.id === want) epGo(ei, "play"); return; }
     if (!cur || cur.id !== want) return;
     if (v.readyState >= 1) return seek(t);
     var once = function () { v.removeEventListener("loadedmetadata", once); if (cur && cur.id === want) seek(t); };
@@ -3125,6 +3240,25 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
     var meta = document.createElement("div"); meta.className = "b-meta"; meta.id = "bMeta";
     title.parentNode.insertBefore(meta, title.nextSibling);
     meta.parentNode.insertBefore($("resumeAsk"), meta.nextSibling);
+    // 选集横条：「选集 2/12 · 连播 开 ‹ ›」＋一排能横滑的集，当前那集实底。单子是 EP（见上面「选集 / 连播」那段）
+    var ep = document.createElement("section"); ep.className = "b-ep"; ep.id = "bEp"; ep.hidden = true;
+    ep.innerHTML = '<div class="b-ep-hd"><span class="b-ep-t" id="bEpT">选集</span><span class="b-ep-n" id="bEpN"></span>' +
+      '<button type="button" class="b-ep-auto" id="bEpAuto" aria-pressed="true">连播</button><span class="b-ep-sp"></span>' +
+      '<button type="button" class="b-ep-nav" id="bEpPrev" aria-label="上一集">' + bIc("back") + '</button>' +
+      '<button type="button" class="b-ep-nav" id="bEpNext" aria-label="下一集">' + bIc("chev") + "</button></div>" +
+      '<div class="b-ep-list" id="bEpList" role="list"></div>';
+    $("resumeAsk").parentNode.insertBefore(ep, $("resumeAsk").nextSibling);
+    $("bEpAuto").addEventListener("click", function () {
+      var on = !epAutoOn();
+      try { if (on) localStorage.removeItem("bilitube_autonext"); else localStorage.setItem("bilitube_autonext", "0"); } catch (e) {}
+      bEpPaint(); toast(on ? "连播开了：放完自动接下一集" : "连播关了：放完就停");
+    });
+    $("bEpPrev").addEventListener("click", function () { if (EP && EP.idx > 0) epGo(EP.idx - 1, "play"); });
+    $("bEpNext").addEventListener("click", function () { if (EP && EP.idx >= 0 && EP.idx < EP.list.length - 1) epGo(EP.idx + 1, "play"); });
+    $("bEpList").addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-i]"); if (!b) return;
+      epGo(Number(b.dataset.i), "play");
+    });
     var dm = document.createElement("section"); dm.className = "b-blk"; dm.id = "bDm"; dm.hidden = true;
     dm.innerHTML = '<div class="b-hd">我们的弹幕</div><div class="b-lines" id="bDmLines"></div>' +
       '<button type="button" class="b-more b-dm-fold" id="bDmFold" hidden></button>';
@@ -3276,6 +3410,44 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
     if (!m) { m = document.createElement("meta"); m.name = "theme-color"; document.head.appendChild(m); }
     m.content = t === "dark" ? "#000000" : "#f4f4f4";
   }
+  // 选集横条照 EP 重画；当前那集滚到看得见的地方
+  var bEpDrawn = "";
+  function bEpPaint() {
+    var box = $("bEp"); if (!box) return;
+    var on = !!(EP && EP.list.length >= 2 && !bLiveOn());
+    box.hidden = !on;
+    if (!on) { bEpDrawn = ""; return; }
+    $("bEpT").textContent = EP.kind === "ugc" ? "合集" : "选集";
+    $("bEpN").textContent = (EP.idx >= 0 ? EP.idx + 1 : "–") + " / " + EP.list.length;
+    var auto = epAutoOn(), ab = $("bEpAuto");
+    ab.setAttribute("aria-pressed", auto ? "true" : "false"); ab.textContent = auto ? "连播 · 开" : "连播 · 关";
+    $("bEpPrev").disabled = epBusy || !(EP.idx > 0);
+    $("bEpNext").disabled = epBusy || !(EP.idx >= 0 && EP.idx < EP.list.length - 1);
+    var list = $("bEpList"), sig = EP.key + "|" + EP.list.length;
+    if (bEpDrawn !== sig) {
+      bEpDrawn = sig;
+      list.innerHTML = "";
+      EP.list.forEach(function (x, i) {
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "b-ep-it"; b.dataset.i = String(i); b.setAttribute("role", "listitem");
+        var k = document.createElement("b"); k.textContent = EP.kind === "ugc" ? String(i + 1) : x.short;
+        var n = document.createElement("span"); n.textContent = x.name || (EP.kind === "ugc" ? "" : x.label);
+        b.appendChild(k); b.appendChild(n);
+        if (x.limited) { b.classList.add("lim"); b.title = "B 站标了地区受限"; }
+        list.appendChild(b);
+      });
+    }
+    Array.prototype.forEach.call(list.children, function (b, i) {
+      var cur1 = i === EP.idx;
+      b.classList.toggle("on", cur1); b.disabled = epBusy;
+      if (cur1) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+    });
+    var c = list.children[EP.idx];
+    if (c) {
+      var want = c.offsetLeft - (list.clientWidth - c.offsetWidth) / 2;
+      try { list.scrollTo({ left: Math.max(0, want), behavior: bReduce() ? "auto" : "smooth" }); } catch (e) { list.scrollLeft = Math.max(0, want); }
+    }
+  }
   function bBack() {
     if (EMBED) {                                    // 嵌入：换回 browse/ 刚才那一页（它跳过来之前把页名记在会话里）；用 replace，返回键不在 iframe 里一格格倒
       var h = "";
@@ -3424,6 +3596,7 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
   }
   function bLive(info) {
     $("bEmpty").hidden = true;
+    bEpPaint();                                     // 直播没有选集
     var dm = $("bDm"), bar = $("liveSayBar");
     bar.parentNode.insertBefore(dm, bar.nextSibling);
     bDmFor = ""; bDmLoad();
@@ -3446,6 +3619,7 @@ html[data-embed][data-ui="b"][data-skin-from="host"] {
         if (typeof d.later === "boolean") bAct.later = d.later;
         bBigPaint();
       }
+      if (d.season && !f.pgc && cur === f && !(EP && EP.kind === "p")) epFromSeason(d.season);   // 合集：选集 / 连播
       var t = String(d.desc || "").trim();
       if (t && t !== "-") {
         $("bDescTx").textContent = t + (d.descCut ? "…" : "");

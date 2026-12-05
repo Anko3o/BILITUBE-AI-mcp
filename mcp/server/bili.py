@@ -329,6 +329,25 @@ def norm_pgc_card(r, from_follow=False):
     return out
 
 
+def _season_of(d):
+    """合集（ugc_season）：view 回信里本来就带，不多问一趟。只留 bilitube 连播要的几样，最多 500 条；不到两条回 None。"""
+    us = (d or {}).get("ugc_season") or {}
+    if not isinstance(us, dict) or not us.get("sections"):
+        return None
+    eps = []
+    for sec in us.get("sections") or []:
+        for e in (sec or {}).get("episodes") or []:
+            b = (e or {}).get("bvid")
+            if not b or len(eps) >= 500:
+                continue
+            arc = e.get("arc") or {}
+            eps.append({"bvid": b, "title": e.get("title") or arc.get("title") or "",
+                        "duration": arc.get("duration") or (e.get("page") or {}).get("duration")})
+    if len(eps) < 2:
+        return None
+    return {"id": us.get("id"), "title": us.get("title") or "", "episodes": eps}
+
+
 def _cut_plain(s, n):
     s = re.sub(r"\s+", " ", str(s or "")).strip()
     return s if len(s) <= n else s[:n] + "…"
@@ -878,7 +897,7 @@ class BiliClient:
                         "code": "mismatch"}
         return d
 
-    def video(self, vid, cover=True, full_desc=False):
+    def video(self, vid, cover=True, full_desc=False, season=False):
         key = self.resolve(vid)
         if "error" in key:
             return key
@@ -905,6 +924,10 @@ class BiliClient:
             out["url"] = d["pgc"]["url"]
         elif "/bangumi/play/" in str(d.get("redirect_url") or ""):
             out["redirect_url"] = d["redirect_url"]     # 这个 BV 其实是番剧的一集
+        if season:                            # 只给 bilitube 后端（REST /video?season=1）；MCP 工具的回话不带这一长串
+            sea = _season_of(d)
+            if sea:
+                out["season"] = sea
         if cover and d.get("pic") and d.get("bvid"):
             out["cover"] = out["cover_path"] = self._download_cover(d["pic"], d["bvid"])
         return out
@@ -1466,6 +1489,9 @@ class BiliClient:
                "cid": d.get("cid"),
                "pages": [{"p": i + 1, "cid": pg.get("cid"), "part": pg.get("part"), "duration": pg.get("duration")}
                          for i, pg in enumerate(d.get("pages") or [])]}
+        sea = _season_of(d)                   # 合集：播放页的选集 / 连播用
+        if sea:
+            out["season"] = sea
         m = re.search(r"/bangumi/play/ep(\d+)", str(d.get("redirect_url") or ""))
         if m:
             out["pgc_ep"] = int(m.group(1))       # 番剧那一集的 BV：bilitube 据此改走番剧那条路
